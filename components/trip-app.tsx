@@ -5,6 +5,7 @@ import { OperatorLogo } from "./operator-logo";
 import type { ConnectorState, Point, Settings, Station, StatusResponse, TripEvent } from "@/lib/types";
 import { batteryOf, DEFAULT_SETTINGS, distance, latestBattery, learnedConsumption, m6Notice, mergeEvents, motorwayPlan, OPERATORS, operatorName, settingsOf, validEvent, activeChargingSession, chargingItinerary, estimatedBatteryAt, routeProjection, stationsAhead } from "@/lib/planner";
 import Icon from "./icon";
+import { syncTrip } from "@/lib/trip-sync";
 
 type Tab = "route" | "nearby" | "battery" | "m6" | "stations" | "history" | "settings";
 const STORAGE = "ev-trip-v1";
@@ -50,6 +51,13 @@ export default function TripApp() {
   const [offlineBusy,setOfflineBusy] = useState(false);
   const [offlineSaved,setOfflineSaved] = useState(false);
   const [token,setToken] = useState("");
+  const [rememberToken,setRememberToken] = useState(false);
+  const [lastSynced,setLastSynced] = useState("");
+  const [syncRetry,setSyncRetry] = useState(0);
+  const syncInFlight = useRef(false);
+  const acknowledged = useRef(new Set<string>());
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
   const [filter,setFilter] = useState("before");
   const [operator,setOperator] = useState("all");
   const [search,setSearch] = useState("");
@@ -70,7 +78,9 @@ export default function TripApp() {
     try {
       const saved = localStorage.getItem(STORAGE);
       if (saved) { const parsed = JSON.parse(saved); if (!Array.isArray(parsed.events) || !parsed.events.every(validEvent)) throw new Error(); setEvents(parsed.events); }
-      setToken(sessionStorage.getItem("ev-server-token") ?? "");
+      const remembered = localStorage.getItem("ev-server-token");
+      setToken(remembered ?? sessionStorage.getItem("ev-server-token") ?? "");
+      setRememberToken(remembered !== null);
       const savedNearby=JSON.parse(localStorage.getItem("ev-nearby-v1")??"[]");
       if(Array.isArray(savedNearby))setStations(savedNearby.filter(s=>s&&typeof s.id==="string"&&typeof s.name==="string"&&Array.isArray(s.connectors)&&Number.isFinite(s.lat)&&Number.isFinite(s.lng)));
       const savedStatus = JSON.parse(localStorage.getItem("ev-status-v1") ?? "[]");
@@ -145,17 +155,43 @@ export default function TripApp() {
   const statusIds=useMemo(()=>[...new Set([...(["m6","stations"].includes(tab)?[settings.mainId,settings.backupId,settings.afterId,settings.afterBackupId]:[]),...(tab==="nearby"?nearest.map(s=>s.id):[]),...(chargingOpen?.stationId?[chargingOpen.stationId]:[]),...(tab==="battery"?(itinerary?.stops.flatMap(s=>[s.station.id,...(s.backup?[s.backup.id]:[])])??[]):[]),...(tab==="route"?routeStops.slice(0,pageLimit).map(s=>s.station.id):[]),...(tab==="stations"?listed.slice(0,15).map(s=>s.id):[]),...(selected?[selected.id]:[])].filter(Boolean))].slice(0,30).sort().join(","),[settings.mainId,settings.backupId,settings.afterId,settings.afterBackupId,nearest,tab,listed,selected,itinerary,chargingOpen?.stationId,routeStops,pageLimit]);
 
   const sync = useCallback(async()=>{
+    if (syncInFlight.current) return;
     if (!navigator.onLine) {setSyncLabel("ออฟไลน์ · รอส่งเมื่อมีเน็ต");return;}
+    syncInFlight.current=true;
     setSyncBusy(true);
+    const credential=token;
     try {
-      const res=await fetch("/api/trip",{method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})},body:JSON.stringify({events:eventsRef.current}),signal:AbortSignal.timeout(8000)});
-      const data=await res.json();if(!res.ok)throw new Error(data.error??"ซิงก์ไม่สำเร็จ");
-      if(!Array.isArray(data.events)||!data.events.every(validEvent))throw new Error("รูปแบบข้อมูลเซิร์ฟเวอร์ไม่ถูกต้อง");
-      setEvents(local=>mergeEvents(local,data.events));setSyncLabel("สำรองบนเซิร์ฟเวอร์แล้ว");
-    } catch(e) {setSyncLabel(e instanceof Error?e.message:"เซิร์ฟเวอร์ไม่ตอบ · ข้อมูลยังอยู่ในเครื่อง");}
-    finally {setSyncBusy(false);}
+      const data=await syncTrip(eventsRef.current,acknowledged.current,credential);
+      if(tokenRef.current!==credential)return;
+      acknowledged.current=data.acknowledged;
+      const merged=mergeEvents(eventsRef.current,data.events);
+      if(JSON.stringify(merged)!==JSON.stringify(eventsRef.current)){eventsRef.current=merged;setEvents(merged);}
+      if(merged.some(event=>!data.acknowledged.has(event.id)))setSyncRetry(n=>n+1);
+      setLastSynced(new Date().toISOString());
+      setSyncLabel(merged.some(event=>!data.acknowledged.has(event.id))?"มีรายการใหม่ · รอส่งขึ้นเว็บ":"บันทึกบนเว็บแล้ว · ข้อมูลทริปตรงกัน");
+    } catch(e) {if(tokenRef.current===credential)setSyncLabel(e instanceof Error?e.message:"เซิร์ฟเวอร์ไม่ตอบ · ข้อมูลยังอยู่ในเครื่อง");}
+    finally {syncInFlight.current=false;setSyncBusy(false);}
   },[token]);
-  useEffect(()=>{ if(!ready||!online)return;const timer=setTimeout(()=>void sync(),1500);return()=>clearTimeout(timer); },[ready,online,token,sync,events.length]);
+  useEffect(()=>{acknowledged.current=new Set();setLastSynced("");},[token]);
+  useEffect(()=>{ if(!ready||!online)return;const timer=setTimeout(()=>void sync(),1500);return()=>clearTimeout(timer); },[ready,online,token,sync,events.length,syncRetry]);
+  useEffect(()=>{
+    if(!ready)return;
+    if(!online){setSyncLabel("ออฟไลน์ · เก็บในเครื่อง รอส่งเมื่อมีเน็ต");return;}
+    const refresh=()=>{if(!document.hidden)void sync();};
+    const timer=setInterval(refresh,settings.lowData?120_000:60_000);
+    window.addEventListener("focus",refresh);
+    document.addEventListener("visibilitychange",refresh);
+    return()=>{clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
+  },[ready,online,settings.lowData,sync]);
+
+  function saveToken(value: string, remember: boolean) {
+    setToken(value);setRememberToken(remember);
+    try {
+      sessionStorage.setItem("ev-server-token",value);
+      if(remember)localStorage.setItem("ev-server-token",value);
+      else localStorage.removeItem("ev-server-token");
+    } catch {setMessage("จำรหัสในเครื่องไม่ได้ กรอกใหม่เมื่อเปิดเว็บครั้งถัดไป");}
+  }
   useEffect(()=>{
     if(!online||!statusIds)return;
     let active=true;
@@ -381,12 +417,12 @@ export default function TripApp() {
 
         {tab==="stations"&&<div role="tabpanel" id="panel-m6" aria-labelledby="tab-m6"><div className="page-heading"><div><h1>เลือกจุดแวะชาร์จ</h1><p>เลือกจุดที่ไปถึง และมีทางไปต่อ</p></div><button className="button light" onClick={locate} disabled={locationBusy}><Icon name="locate"/>{locationBusy?"กำลังหา…":"ตำแหน่งฉัน"}</button></div><div className="filter-tabs" role="group" aria-label="พื้นที่ค้นหาสถานี">{[["before","ก่อนขึ้น M6"],["after","หลังลงด่าน"]].map(([value,label])=><button key={value} className={filter===value?"active":""} onClick={()=>{setFilter(value);setPageLimit(15);}}>{label}</button>)}</div><div className="station-toolbar"><label className="search-field"><Icon name="pin"/><input aria-label="ค้นหาสถานี" placeholder="ค้นหาชื่อสถานี หรือพื้นที่" value={search} onChange={e=>{setSearch(e.target.value);setPageLimit(15);}}/></label><select aria-label="เลือกเครือข่าย" value={operator} onChange={e=>{setOperator(e.target.value);setPageLimit(15);}}><option value="all">ทุกเครือข่าย</option>{[...new Set(stations.map(s=>s.operator))].sort().map(o=><option key={o} value={o}>{operatorName(o)}</option>)}</select></div>{filter==="ahead"&&<div className="ahead-control"><label htmlFor="ahead-distance">ดูสถานีข้างหน้าภายใน</label><input id="ahead-distance" type="number" min="10" max="500" step="10" value={ahead} onChange={e=>setAhead(Math.max(10,Math.min(500,Number(e.target.value)||100)))}/><span>กม.</span><p>คัดตามลำดับพื้นที่ในทริปและระยะเส้นตรง ไม่ใช่ระยะขับจริง</p></div>}<div className="list-context"><span>{listed.length} รายการ · CCS2</span><span>{filter==="near"?(position?"อ้างอิง GPS · ระยะเส้นตรง":"ยังไม่ใช้ GPS · อ้างอิงเมืองหนองบัวลำภู"):filter==="before"?"พื้นที่เตรียมชาร์จ โคราช / สีคิ้ว":"สารบบตามแนวทริป"}</span></div><div className="station-list">{listed.slice(0,pageLimit).map(s=>stationRow(s))}{!listed.length&&<div className="empty-state"><Icon name="pin" size={32}/><h2>{stations.length?"ไม่พบสถานีตามตัวกรอง":"กำลังเตรียมรายการสถานี"}</h2><p>ลองเปลี่ยนพื้นที่ เครือข่าย หรือคำค้น</p></div>}</div>{listed.length>pageLimit&&<button className="button light full load-more" onClick={()=>setPageLimit(n=>n+15)}>แสดงเพิ่มอีก 15 แห่ง</button>}<p className="fine-print">ระยะและการจัดกลุ่มสถานีเป็นข้อมูลเบื้องต้น บางจุดอาจต้องกลับรถ/ลงด่าน ตู้ที่รายงานว่างตอนนี้อาจไม่ว่างเมื่อไปถึง</p></div>}
 
-        {tab==="history"&&<><div className="page-heading"><div><h1>บันทึกระหว่างทาง</h1><p>ยิ่งบันทึก แผนแบตยิ่งเข้ากับรถของคุณ</p></div><button className="button primary" onClick={()=>beginCharge("manual")}><Icon name="bolt"/>บันทึกชาร์จ</button></div><div className="history-summary"><div><span>ชาร์จแล้ว</span><strong>{chargingEvents.length}<small>ครั้ง</small></strong></div><div><span>ค่าใช้จ่ายที่บันทึก</span><strong>฿{format(totalCost,2)}</strong></div><div><span>ใช้แบต / 100 กม.</span><strong>{learned?format(learned.rate*100,1):"—"}<small>{learned?"จุดเปอร์เซ็นต์":"ต้องมีแบตและเลขไมล์สองจุด"}</small></strong></div></div>{learned&&<p className="fine-print">คำนวณจาก {learned.samples} ช่วง รวม {format(learned.km,1)} กม. ใช้ค่าจริงแทนค่าตั้งต้น และเผื่อเพิ่ม {settings.margin}%</p>}<div className="history-list">{[...events].filter(e=>e.kind!=="settings").sort((a,b)=>b.at.localeCompare(a.at)).map(e=><article className="history-row" key={e.id}><span className="history-icon"><Icon name={e.kind==="charge"?"bolt":"battery"}/></span><div><h3>{e.kind==="charge"?e.stationName||"บันทึกการชาร์จ":e.note==="เริ่มชาร์จ"?`เช็กอิน · ${e.stationName||"จุดชาร์จ"}`:"อัปเดตแบตระหว่างทาง"}</h3><p>{time(e.at)}{e.odometer!=null?` · เลขไมล์ ${format(e.odometer,1)} กม.`:" · ไม่ระบุเลขไมล์"}</p>{e.kind==="charge"&&<span>{e.energy!=null?`${format(e.energy,3)} kWh · `:""}{e.cost!=null?`฿${format(e.cost,3)}`:"ไม่ระบุค่าใช้จ่าย"}</span>}</div><strong>{e.kind==="charge"?`${e.before} → ${e.after}%`:`${e.battery}%`}</strong></article>)}{!events.some(e=>e.kind!=="settings")&&<div className="empty-state"><Icon name="history" size={34}/><h2>เริ่มบันทึกจากแบตตอนนี้</h2><p>กรอกเลขไมล์ด้วย เพื่อเรียนรู้ว่าใช้แบตเท่าไหร่ต่อระยะทาง</p><button className="button primary" onClick={()=>setEditBattery(true)}>บันทึกแบตครั้งแรก</button></div>}</div><div className="backup-actions"><button className="button light" onClick={exportTrip}><Icon name="download"/>ส่งออก JSON</button><button className="button light" onClick={()=>fileInput.current?.click()}>นำเข้าไฟล์สำรอง</button></div></>}
+        {tab==="history"&&<><div className="page-heading"><div><h1>บันทึกระหว่างทาง</h1><p>ดูแบต เลขไมล์ และการชาร์จที่บันทึกจากทั้งสองเครื่อง เพื่อวางแผนทริปต่อไป</p></div><button className="button primary" onClick={()=>beginCharge("manual")}><Icon name="bolt"/>บันทึกชาร์จ</button></div><section className="settings-section"><h2>ข้อมูลทริปร่วมกัน</h2><p>เปิดเว็บเดียวกันและใส่รหัสทริปเดียวกันในตั้งค่าทั้งสองเครื่อง รายการใหม่จะส่งขึ้นเว็บอัตโนมัติเมื่อมีเน็ต</p><p className="fine-print" role="status">{syncLabel}{lastSynced?` · ตรวจล่าสุด ${time(lastSynced)}`:""}</p><div className="backup-actions"><button className="button light" disabled={syncBusy||!online} onClick={()=>void sync()}><Icon name="cloud"/>{syncBusy?"กำลังอัปเดต…":"ดึงข้อมูลล่าสุด"}</button><button className="text-button" onClick={()=>setTab("settings")}>ตั้งค่ารหัสทริปร่วมกัน</button></div></section><div className="history-summary"><div><span>ชาร์จแล้ว</span><strong>{chargingEvents.length}<small>ครั้ง</small></strong></div><div><span>ค่าใช้จ่ายที่บันทึก</span><strong>฿{format(totalCost,2)}</strong></div><div><span>ใช้แบต / 100 กม.</span><strong>{learned?format(learned.rate*100,1):"—"}<small>{learned?"จุดเปอร์เซ็นต์":"ต้องมีแบตและเลขไมล์สองจุด"}</small></strong></div></div>{learned&&<p className="fine-print">คำนวณจาก {learned.samples} ช่วง รวม {format(learned.km,1)} กม. ใช้ค่าจริงแทนค่าตั้งต้น และเผื่อเพิ่ม {settings.margin}%</p>}<div className="history-list">{[...events].filter(e=>e.kind!=="settings").sort((a,b)=>b.at.localeCompare(a.at)).map(e=><article className="history-row" key={e.id}><span className="history-icon"><Icon name={e.kind==="charge"?"bolt":"battery"}/></span><div><h3>{e.kind==="charge"?e.stationName||"บันทึกการชาร์จ":e.note==="เริ่มชาร์จ"?`เช็กอิน · ${e.stationName||"จุดชาร์จ"}`:"อัปเดตแบตระหว่างทาง"}</h3><p>{time(e.at)}{e.odometer!=null?` · เลขไมล์ ${format(e.odometer,1)} กม.`:" · ไม่ระบุเลขไมล์"}</p>{e.kind==="charge"&&<span>{e.energy!=null?`${format(e.energy,3)} kWh · `:""}{e.cost!=null?`฿${format(e.cost,3)}`:"ไม่ระบุค่าใช้จ่าย"}</span>}</div><strong>{e.kind==="charge"?`${e.before} → ${e.after}%`:`${e.battery}%`}</strong></article>)}{!events.some(e=>e.kind!=="settings")&&<div className="empty-state"><Icon name="history" size={34}/><h2>เริ่มบันทึกจากแบตตอนนี้</h2><p>กรอกเลขไมล์ด้วย เพื่อเรียนรู้ว่าใช้แบตเท่าไหร่ต่อระยะทาง</p><button className="button primary" onClick={()=>setEditBattery(true)}>บันทึกแบตครั้งแรก</button></div>}</div><div className="backup-actions"><button className="button light" onClick={exportTrip}><Icon name="download"/>ส่งออก JSON</button><button className="button light" onClick={()=>fileInput.current?.click()}>นำเข้าไฟล์สำรอง</button></div></>}
 
         {tab==="settings"&&<><div className="page-heading"><div><h1>ตั้งค่าแผนเดินทาง</h1><p>ปรับระยะจริง แบตสำรอง และการเก็บข้อมูล</p></div></div><div className="settings-grid"><section className="settings-section"><h2>ระยะก่อนขึ้น M6</h2><p>ตรวจในแผนที่จากจุดชาร์จก่อนขึ้น ผ่านด่านที่เปิด ถึงจุดชาร์จหลังลง รวมทางอ้อมและจุดกลับรถ</p><label>วันเดินทาง<input type="date" value={settings.date} onChange={e=>{if(e.target.value)updateSettings({date:e.target.value,distanceConfirmed:false});}}/></label><label>พื้นที่เตรียมชาร์จก่อนขึ้น<select value={settings.entry} onChange={e=>updateSettings({entry:e.target.value as Settings["entry"],mainId:"",backupId:""})}><option value="kham">โคราช / ขามทะเลสอ</option><option value="sikhio">สีคิ้ว</option></select></label><label>ระยะจากจุดชาร์จก่อนขึ้นถึงจุดหลังลง (กม.)<input type="number" min="1" max="600" value={settings.distanceKm} onChange={e=>{const n=Number(e.target.value);if(n>=1&&n<=600)updateSettings({distanceKm:n});}}/></label><label>ระยะจากจุดหลังลงถึงจุดสำรอง (กม.)<input type="number" min="1" max="200" value={settings.backupExtraKm} onChange={e=>{const n=Number(e.target.value);if(n>=1&&n<=200)updateSettings({backupExtraKm:n});}}/></label><label className="checkbox-label"><input type="checkbox" checked={settings.distanceConfirmed} onChange={e=>updateSettings({distanceConfirmed:e.target.checked})}/><span>ฉันตรวจระยะขับจริงทั้งสองช่วง รวมทางเข้าด่านและจุดกลับรถแล้ว</span></label><p className="fine-print">120 + 20 กม. เป็นตัวเลขเริ่มต้นสำหรับลองวางแผน ไม่ใช่ระยะที่ตรวจจากถนน</p></section>
           <section className="settings-section"><h2>เผื่อแบตให้มีทางไปต่อ</h2><label>แบตขั้นต่ำที่จุดสำรอง (%)<input type="number" min="10" max="50" value={settings.reserve} onChange={e=>{const n=Number(e.target.value);if(n>=10&&n<=50)updateSettings({reserve:n});}}/></label><label>เผื่อกินแบตเพิ่ม (%)<input type="number" min="0" max="60" value={settings.margin} onChange={e=>{const n=Number(e.target.value);if(n>=0&&n<=60)updateSettings({margin:n});}}/></label><label>ค่าตั้งต้นใช้แบตต่อ 100 กม. (จุดเปอร์เซ็นต์)<input type="number" min="8" max="100" step="1" value={Math.round(settings.consumption*100)} onChange={e=>{const n=Number(e.target.value);if(n>=8&&n<=100)updateSettings({consumption:n/100});}}/></label><p className="fine-print">เริ่มที่ 40 จุดเปอร์เซ็นต์ / 100 กม. เป็นสมมติฐานที่ปรับได้ เมื่อมีแบตและเลขไมล์ที่ใช้ได้ แผน M6 จะใช้ค่าสูงกว่าระหว่างค่าจริงกับค่าตั้งต้น เพื่อไม่ใช้การขับช้าไปประเมินทางยาวต่ำเกินไป</p><label>จุดอ้างอิงเมื่อไม่ได้ใช้ GPS<select defaultValue="nongbua" onChange={e=>{choosePosition(e.target.value);}}><option value="nongbua">เมืองหนองบัวลำภู</option><option value="kku">มหาวิทยาลัยขอนแก่น</option><option value="korat">โคราช</option><option value="pakchong">ปากช่อง</option></select></label></section>
           <section className="settings-section"><h2>เน็ตน้อย ก็ไปต่อได้</h2><label className="checkbox-label"><input type="checkbox" checked={settings.lowData} onChange={e=>updateSettings({lowData:e.target.checked})}/><span>โหมดประหยัดเน็ต อัปเดตสถานะทุก 2 นาทีเฉพาะตอนเปิดหน้า</span></label><button className="button primary full" onClick={()=>void saveOffline()} disabled={offlineBusy||!online}><Icon name="download"/>{offlineBusy?"กำลังดาวน์โหลด…":"ดาวน์โหลดไว้ใช้เมื่อเน็ตขาด"}</button><p className="fine-print">ต้องดาวน์โหลดขณะมีเน็ตก่อน รายการและการบันทึกใช้ได้ออฟไลน์ ส่วนแอปชาร์จและแผนที่ภายนอกอาจต้องใช้เน็ต</p><div className="backup-actions"><button className="button light" onClick={exportTrip}>ส่งออก JSON</button><button className="button light" onClick={()=>fileInput.current?.click()}>นำเข้า JSON</button></div></section>
-          <section className="settings-section"><h2>สำรองบนเซิร์ฟเวอร์ส่วนตัว</h2><p>บันทึกเป็นไฟล์ JSON เครื่องเดียว ไม่มีฐานข้อมูล ไฟล์มือถือและไฟล์เซิร์ฟเวอร์รวมกันโดยไม่ลบประวัติเดิม</p><label>รหัสเซิร์ฟเวอร์ (ถ้าตั้ง APP_ACCESS_TOKEN)<input type="password" autoComplete="off" value={token} onChange={e=>{setToken(e.target.value);try{sessionStorage.setItem("ev-server-token",e.target.value);}catch{}}} placeholder="เก็บรหัสเฉพาะแท็บนี้"/></label><button className="button light full" disabled={syncBusy||!online} onClick={()=>void sync()}><Icon name="cloud"/>{syncBusy?"กำลังสำรอง…":"ซิงก์และสำรองตอนนี้"}</button><p className="fine-print" role="status">{syncLabel}</p></section></div>
+          <section className="settings-section"><h2>เก็บข้อมูลทริปร่วมกันบนเว็บ</h2><p>ใส่รหัสทริปเดียวกันทั้งสองเครื่อง แล้วเปิดประวัติเพื่อดูข้อมูลที่อีกคนกรอก เว็บดึงข้อมูลใหม่ทุก {settings.lowData?"2 นาที":"1 นาที"} และเมื่อกลับมาเปิดหน้านี้</p><label>รหัสทริปร่วมกัน<input type="password" autoComplete="off" value={token} onChange={e=>saveToken(e.target.value,rememberToken)} placeholder="รหัสที่ตั้งไว้บนเซิร์ฟเวอร์"/></label><label className="checkbox-label"><input type="checkbox" checked={rememberToken} onChange={e=>saveToken(token,e.target.checked)}/><span>จำรหัสบนเครื่องส่วนตัวนี้ เพื่อเชื่อมต่อเมื่อเปิดเว็บครั้งถัดไป</span></label><p className="fine-print">หากออฟไลน์ ข้อมูลจะรอในเครื่องและส่งขึ้นเว็บเมื่อมีเน็ต ต้องเห็นข้อความบันทึกบนเว็บแล้วก่อนเปิดดูจากอีกเครื่อง</p><button className="button light full" disabled={syncBusy||!online} onClick={()=>void sync()}><Icon name="cloud"/>{syncBusy?"กำลังอัปเดต…":"บันทึกและดึงข้อมูลล่าสุด"}</button><p className="fine-print" role="status">{syncLabel}</p></section></div>
           <section className="data-notes"><h2>รู้ที่มาของข้อมูล</h2><p>สารบบ PEA, EGAT และ EVAT ตรวจ 2 ธ.ค. 2569 · รวมรายการใกล้แนวทริปและจัดกลุ่มจุดใกล้กันโดยประมาณ · สถานะตู้ไม่มีเวลาวัดจากต้นทาง แสดงเวลาได้รับข้อมูลแทน</p><p>PEA ตรวจออนไลน์ผ่านไฟล์สาธารณะเมื่อเชื่อมต่อได้ · EleXA ใช้ข้อมูลที่บันทึกไว้จนกว่าเซิร์ฟเวอร์มี EGAT_MAP_TOKEN · PluZ และเอกชนจาก EVAT ยังไม่มีสถานะสดในเว็บนี้</p><a href="https://evsemap.evat.or.th/" target="_blank" rel="noreferrer">สารบบ EVAT</a><a href="https://peavoltaev.pea.co.th/find-charging-station/" target="_blank" rel="noreferrer">PEA VOLTA</a><a href="https://egatev.egat.co.th/ev-maps/" target="_blank" rel="noreferrer">EGAT</a></section>
         </>}
         <footer className="app-footer"><span><Icon name="check" size={14}/>บันทึกในเครื่องก่อนเสมอ</span><span>{syncLabel}</span></footer>
