@@ -1,0 +1,122 @@
+[
+  {
+    "operator": "altervim",
+    "name": "Altervim",
+    "file": "/logos/altervim.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/Altervim.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "charge24",
+    "name": "Charge24",
+    "file": "/logos/charge24.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/Charge24.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "chargeplus",
+    "name": "CHARGE+",
+    "file": "/logos/chargeplus.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/ChargePlus.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "ea",
+    "name": "EA Anywhere",
+    "file": "/logos/ea.png",
+    "source": "https://www.eaanywhere.com/",
+    "assetUrl": "https://www.eaanywhere.com/images/logo_white.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "elexa",
+    "name": "EleXA",
+    "file": "/logos/elexa.webp",
+    "source": "https://egatev.egat.co.th/our-services/elex-by-egat/",
+    "assetUrl": "https://egatev.egat.co.th/wp-content/uploads/2023/11/elex-logo.webp",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "eosvolt",
+    "name": "EOSVOLT",
+    "file": "/logos/eosvolt.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/EOSVOLT.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "evolt",
+    "name": "Evolt",
+    "file": "/logos/evolt.svg",
+    "source": "https://evolt.co.th/",
+    "assetUrl": "https://evolt.co.th/wp-content/uploads/2026/10/logo-evolt.svg",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "gac",
+    "name": "GAC AION",
+    "file": "/logos/gac.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/GAC.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "galvanic",
+    "name": "Galvanic",
+    "file": "/logos/galvanic.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/Galvanic.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "mg",
+    "name": "MG Super Charge",
+    "file": "/logos/mg.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/MG.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "pea",
+    "name": "PEA VOLTA",
+    "file": "/logos/pea.png",
+    "source": "https://peavoltaev.pea.co.th/",
+    "assetUrl": "https://peavoltaev.pea.co.th/wp-content/themes/custom/public/images/logo-2x.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "pttor",
+    "name": "OR / PTTOR",
+    "file": "/logos/pttor.svg",
+    "source": "https://evstationpluz-pr.pttor.com/th/home",
+    "assetUrl": "https://evstationpluz-pr.pttor.com/assets/images/logo.svg",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "sharge",
+    "name": "SHARGE",
+    "file": "/logos/sharge.png",
+    "source": "https://www.sharge.co.th/",
+    "assetUrl": "https://www.sharge.co.th/images/sharge_logo.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "spark",
+    "name": "Spark EV",
+    "file": "/logos/spark.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/Spark.png",
+    "retrievedAt": "2026-12-02"
+  },
+  {
+    "operator": "tocharge",
+    "name": "Tocharge",
+    "file": "/logos/tocharge.png",
+    "source": "https://evsemap.evat.or.th/",
+    "assetUrl": "https://qaxelkpljhgxgbyfpedw.supabase.co/storage/v1/object/public/operator-logos/Tocharge.png",
+    "retrievedAt": "2026-12-02"
+  }
+]

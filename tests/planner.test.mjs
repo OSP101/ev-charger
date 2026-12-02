@@ -98,3 +98,36 @@ test('new fields validate and existing JSON backups still load with default plan
   const old={...settings};delete old.roadFactor;delete old.chargeTarget;
   assert.equal(p.validSettings(old),true);assert.equal(p.settingsOf([{id:'settings-v1',kind:'settings',at:event.at,settings:old}]).roadFactor,1.3);
 });
+
+test('ahead discovery excludes stations behind and outside the prepared corridor',()=>{
+  const origin=p.ROUTE_POINTS[1];
+  const station=(id,point)=>({id,...point});
+  const far={lat:p.ROUTE_POINTS[2].lat,lng:p.ROUTE_POINTS[2].lng+0.3};
+  const stops=p.stationsAhead([station('behind',p.ROUTE_POINTS[0]),station('next',p.ROUTE_POINTS[2]),station('far-side',far)],origin,200);
+  assert.deepEqual(stops.map(s=>s.station.id),['next']);
+  assert.ok(stops[0].distanceKm>0);
+  assert.deepEqual(p.stationsAhead([station('next',p.ROUTE_POINTS[2])],{lat:18,lng:99},200),[]);
+});
+test('100, 150 and 200 km windows are inclusive and follow forward trip order',()=>{
+  const origin=p.ROUTE_POINTS[0];
+  const halfway={lat:(p.ROUTE_POINTS[0].lat+p.ROUTE_POINTS[1].lat)/2,lng:(p.ROUTE_POINTS[0].lng+p.ROUTE_POINTS[1].lng)/2};
+  const pool=[halfway,p.ROUTE_POINTS[1],p.ROUTE_POINTS[2]].map((point,index)=>({id:String(index+1),...point})).reverse();
+  const all=p.stationsAhead(pool,origin,300);
+  assert.deepEqual(all.map(s=>s.station.id),['1','2','3']);
+  const exact=all[0].distanceKm;
+  assert.equal(p.stationsAhead(pool,origin,exact).length,1);
+  assert.equal(p.stationsAhead(pool,origin,exact-0.01).length,0);
+  const windows=[100,150,200].map(km=>p.stationsAhead(pool,origin,km));
+  assert.ok(windows[0].length>0);
+  assert.ok(windows[1].length>windows[0].length);
+  assert.ok(windows[2].length>windows[1].length);
+  for(let i=0;i<windows.length;i++)assert.ok(windows[i].every(s=>s.distanceKm<=[100,150,200][i]));
+});
+test('ahead discovery includes road allowance and handles the destination and invalid ranges',()=>{
+  const pool=[{id:'next',...p.ROUTE_POINTS[2]}];
+  const plain=p.stationsAhead(pool,p.ROUTE_POINTS[1],200,1)[0];
+  const allowed=p.stationsAhead(pool,p.ROUTE_POINTS[1],200,1.5)[0];
+  assert.equal(allowed.distanceKm,plain.distanceKm*1.5);
+  assert.deepEqual(p.stationsAhead(pool,p.ROUTE_POINTS.at(-1),200),[]);
+  for(const km of [0,-1,NaN,Infinity])assert.deepEqual(p.stationsAhead(pool,p.ROUTE_POINTS[1],km),[]);
+});

@@ -1,16 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OperatorLogo } from "./operator-logo";
 import type { ConnectorState, Point, Settings, Station, StatusResponse, TripEvent } from "@/lib/types";
-import { batteryOf, DEFAULT_SETTINGS, distance, latestBattery, learnedConsumption, m6Notice, mergeEvents, motorwayPlan, OPERATORS, operatorName, settingsOf, validEvent, activeChargingSession, chargingItinerary, estimatedBatteryAt, routeProjection } from "@/lib/planner";
+import { batteryOf, DEFAULT_SETTINGS, distance, latestBattery, learnedConsumption, m6Notice, mergeEvents, motorwayPlan, OPERATORS, operatorName, settingsOf, validEvent, activeChargingSession, chargingItinerary, estimatedBatteryAt, routeProjection, stationsAhead } from "@/lib/planner";
 import Icon from "./icon";
 
-type Tab = "nearby" | "battery" | "m6" | "stations" | "history" | "settings";
+type Tab = "route" | "nearby" | "battery" | "m6" | "stations" | "history" | "settings";
 const STORAGE = "ev-trip-v1";
 const REFERENCE: Point = { lat: 17.21117, lng: 102.45436 };
 const format = (n: number, digits = 0) => n.toLocaleString("th-TH", { maximumFractionDigits: digits });
 const time = (s: string) => new Date(s).toLocaleString("th-TH", { day:"numeric",month:"short",hour:"2-digit",minute:"2-digit" });
-const nav = [{id:"nearby",icon:"pin",text:"ใกล้ฉัน"},{id:"battery",icon:"battery",text:"แผนแบต"},{id:"m6",icon:"route",text:"ก่อนขึ้นด่าน"},{id:"history",icon:"history",text:"ประวัติ"},{id:"settings",icon:"settings",text:"ตั้งค่า"}] as const;
+const nav = [{id:"nearby",icon:"pin",text:"ใกล้ฉัน"},{id:"route",icon:"route",text:"ตามเส้นทาง"},{id:"battery",icon:"battery",text:"แผนแบต"},{id:"m6",icon:"route",text:"ก่อนขึ้นด่าน"},{id:"history",icon:"history",text:"ประวัติ"},{id:"settings",icon:"settings",text:"ตั้งค่า"}] as const;
 function roadLink(station: Station) { return `https://www.google.com/maps/dir/?api=1&destination=${station.lat},${station.lng}&travelmode=driving`; }
 function providerLink(station: Station) {
   if (station.operator === "pea") return "https://peavoltaev.pea.co.th/find-charging-station/";
@@ -53,6 +54,7 @@ export default function TripApp() {
   const [operator,setOperator] = useState("all");
   const [search,setSearch] = useState("");
   const [ahead,setAhead] = useState(100);
+  const [routeAhead,setRouteAhead] = useState(100);
   const [pageLimit,setPageLimit] = useState(15);
   const [selected,setSelected] = useState<Station | null>(null);
   const [editBattery,setEditBattery] = useState(false);
@@ -137,8 +139,10 @@ export default function TripApp() {
   const batteryEstimate=useMemo(()=>estimatedBatteryAt(events,position,settings,rate),[events,position,settings,rate]);
   const unavailableIds=useMemo(()=>stations.filter(station=>{const fresh=statuses.filter(s=>s.stationId===station.id&&online&&clock>=Date.parse(s.receivedAt)&&clock-Date.parse(s.receivedAt)<120000);return fresh.length>0&&fresh.every(s=>["faulted","offline","closed","maintenance","unavailable"].includes(s.state));}).map(s=>s.id),[stations,statuses,online,clock]);
   const itinerary=useMemo(()=>position&&batteryEstimate.current!=null?chargingItinerary(stations,position,batteryEstimate.current,settings,rate,unavailableIds):null,[stations,position,batteryEstimate.current,settings,rate,unavailableIds]);
-  const aheadStations=useMemo(()=>position?[...stations].filter(s=>{const from=routeProjection(position),to=routeProjection(s);return to.progress>from.progress+.5&&(to.progress-from.progress+from.crossTrack+to.crossTrack)*(settings.roadFactor??1.3)<=ahead;}).sort((a,b)=>routeProjection(a).progress-routeProjection(b).progress):[],[stations,position,settings.roadFactor,ahead]);
-  const statusIds=useMemo(()=>[...new Set([...(["m6","stations"].includes(tab)?[settings.mainId,settings.backupId,settings.afterId,settings.afterBackupId]:[]),...(tab==="nearby"?nearest.map(s=>s.id):[]),...(chargingOpen?.stationId?[chargingOpen.stationId]:[]),...(tab==="battery"?(itinerary?.stops.flatMap(s=>[s.station.id,...(s.backup?[s.backup.id]:[])])??[]):[]),...(tab==="stations"?listed.slice(0,15).map(s=>s.id):[]),...(selected?[selected.id]:[])].filter(Boolean))].slice(0,30).sort().join(","),[settings.mainId,settings.backupId,settings.afterId,settings.afterBackupId,nearest,tab,listed,selected,itinerary,chargingOpen?.stationId]);
+  const routeStops=useMemo(()=>position?stationsAhead(stations,position,routeAhead,settings.roadFactor??1.3):[],[stations,position,settings.roadFactor,routeAhead]);
+  const aheadStations=useMemo(()=>position?stationsAhead(stations,position,ahead,settings.roadFactor??1.3).map(stop=>stop.station):[],[stations,position,settings.roadFactor,ahead]);
+  const routeOffTrack=position?routeProjection(position).crossTrack>30:false;
+  const statusIds=useMemo(()=>[...new Set([...(["m6","stations"].includes(tab)?[settings.mainId,settings.backupId,settings.afterId,settings.afterBackupId]:[]),...(tab==="nearby"?nearest.map(s=>s.id):[]),...(chargingOpen?.stationId?[chargingOpen.stationId]:[]),...(tab==="battery"?(itinerary?.stops.flatMap(s=>[s.station.id,...(s.backup?[s.backup.id]:[])])??[]):[]),...(tab==="route"?routeStops.slice(0,pageLimit).map(s=>s.station.id):[]),...(tab==="stations"?listed.slice(0,15).map(s=>s.id):[]),...(selected?[selected.id]:[])].filter(Boolean))].slice(0,30).sort().join(","),[settings.mainId,settings.backupId,settings.afterId,settings.afterBackupId,nearest,tab,listed,selected,itinerary,chargingOpen?.stationId,routeStops,pageLimit]);
 
   const sync = useCallback(async()=>{
     if (!navigator.onLine) {setSyncLabel("ออฟไลน์ · รอส่งเมื่อมีเน็ต");return;}
@@ -294,17 +298,17 @@ export default function TripApp() {
     return "ตรวจราคาในแอป";
   }
   function stationRow(station: Station, planned = false) {
-    const state=stateFor(station);const op=OPERATORS[station.operator];
+    const state=stateFor(station);
     const powers=station.connectors.map(c=>c.powerKw).filter((p):p is number=>p!==null);
     return <article className="station-row" key={station.id}>
-      <span className="operator-mark" style={{color:op?.color??"#31524b"}}>{op?.short??station.operator.slice(0,3).toUpperCase()}</span>
+      <OperatorLogo operator={station.operator}/>
       <div className="station-info"><button className="station-name" onClick={()=>setSelected(station)}>{station.name}</button><div className="station-meta">CCS2{powers.length?` · สูงสุด ${format(Math.max(...powers))} kW`:" · ไม่ระบุกำลัง"}<span> · {stationPrice(station)}</span></div><div className="station-foot"><span className={`status-dot ${state.tone}`}>{state.text}</span>{position&&!planned&&<span>{format(distance(position,station),1)} กม. เส้นตรง</span>}</div>{!planned&&position&&battery!=null&&distance(position,station)*rate*(1+settings.margin/100)>battery-settings.reserve&&<p className="reach-warning">แบตอาจไม่พอถึงจุดนี้พร้อมสำรอง แม้คิดแค่ระยะเส้นตรง</p>}<div className="station-quick-actions"><a href={roadLink(station)} target="_blank" rel="noreferrer"><Icon name="route" size={15}/>นำทาง</a><button onClick={()=>beginCharge(station)}><Icon name="bolt" size={15}/>{chargingOpen?.stationId===station.id?"ชาร์จเสร็จ":"เช็กอิน"}</button></div></div>
       <button className="icon-button station-open" aria-label={`ดูรายละเอียด ${station.name}`} onClick={()=>setSelected(station)}><Icon name="arrow"/></button>
     </article>;
   }
   const chargingEvents=events.filter(e=>e.kind==="charge");
   const totalCost=chargingEvents.reduce((sum,e)=>sum+(e.cost??0),0);
-  const viewStations=(next:string)=>{setFilter(next);setPageLimit(15);setTab(next==="near"?"nearby":next==="ahead"?"battery":"stations");window.scrollTo({top:0,behavior:"instant"});};
+  const viewStations=(next:string)=>{setFilter(next);setPageLimit(15);setTab(next==="near"?"nearby":next==="ahead"?"route":"stations");window.scrollTo({top:0,behavior:"instant"});};
 
   return <div className="app-shell">
     <aside className="sidebar"><a className="brand" href="/" aria-label="แวะชาร์จ หน้าหลัก"><span className="brand-symbol"><Icon name="bolt" size={24}/></span><span>แวะชาร์จ<small>ไปต่ออย่างมีแผน</small></span></a><nav aria-label="เมนูหลัก">{nav.map(n=><button key={n.id} className={tab===n.id?"nav-item active":"nav-item"} onClick={()=>{setTab(n.id);window.scrollTo({top:0,behavior:"instant"});}}><Icon name={n.icon}/>{n.text}{n.id==="history"&&chargingEvents.length>0&&<span className="nav-count">{chargingEvents.length}</span>}</button>)}</nav><div className="sidebar-trip"><span className="mini-label">ทริปของคุณ</span><p>หนองบัวลำภู<br/><span>ผ่าน มหาวิทยาลัยขอนแก่น</span><br/>ราชมังคลากีฬาสถาน</p><div className="vehicle"><Icon name="battery"/>NETA V · Gen 1</div></div><div className="sidebar-bottom"><Icon name={online?"wifi":"download"}/><span>{online?"เชื่อมต่ออินเทอร์เน็ต":"ใช้งานออฟไลน์"}<small>{settings.lowData?"โหมดประหยัดเน็ต":"อัปเดตสถานะทุก 1 นาที"}</small></span></div></aside>
@@ -314,10 +318,10 @@ export default function TripApp() {
         {storageFailed&&<div className="error-banner" role="alert">พื้นที่บันทึกมีปัญหา กรุณาส่งออก JSON สำรอง <button onClick={exportTrip}>ส่งออกตอนนี้</button></div>}
         {chargingOpen&&<div className="charging-banner"><span><Icon name="bolt"/><strong>กำลังชาร์จ · {chargingOpen.stationName||"จุดที่เช็กอิน"}</strong></span><button className="button primary" onClick={()=>setEditCharge(stations.find(s=>s.id===chargingOpen.stationId)??"manual")}>ชาร์จเสร็จ</button></div>}
         {dataError&&<div className="error-banner" role="alert">{dataError}<button onClick={()=>location.reload()}>โหลดใหม่</button></div>}
-                {["nearby","battery","m6","stations"].includes(tab)&&<>
-          <div className="page-heading discovery-heading"><div><h1>{tab==="nearby"?"แวะชาร์จใกล้คุณ":tab==="battery"?"แบตเท่านี้ แวะไหนต่อ?":"เตรียมตัวก่อนขึ้นด่าน"}</h1><p>หนองบัวลำภู → มข. → ราชมังฯ · NETA V Gen 1</p></div><button className="icon-button" onClick={()=>setTab("history")} aria-label="ดูประวัติการชาร์จ"><Icon name="history"/></button></div>
+                {["nearby","route","battery","m6","stations"].includes(tab)&&<>
+          <div className="page-heading discovery-heading"><div><h1>{tab==="nearby"?"แวะชาร์จใกล้คุณ":tab==="route"?"จุดชาร์จข้างหน้าตามเส้นทาง":tab==="battery"?"แบตเท่านี้ แวะไหนต่อ?":"เตรียมตัวก่อนขึ้นด่าน"}</h1><p>หนองบัวลำภู → มข. → ราชมังฯ · NETA V Gen 1</p></div><button className="icon-button" onClick={()=>setTab("history")} aria-label="ดูประวัติการชาร์จ"><Icon name="history"/></button></div>
           <div className="journey-bar"><button className="journey-battery" onClick={()=>setEditBattery(true)}><Icon name="battery"/><span><strong>{battery==null?"กรอกแบตตอนนี้":`แบตล่าสุด ${format(battery)}%`}</strong><small>{batteryEvent?`${time(batteryEvent.at)}${batteryOld?" · ควรอัปเดต":""}`:"แตะเพื่อเริ่มแผนชาร์จ"}</small></span><span className="edit-pill">อัปเดต</span></button><button className="journey-location" onClick={locate} disabled={locationBusy}><Icon name="locate"/><span>{locationBusy?"กำลังหาตำแหน่ง…":position?positionLabel:"ใช้ตำแหน่งฉัน"}</span></button></div>
-          <div className="journey-tabs" role="tablist" aria-label="เลือกวิธีหาสถานีชาร์จ">{[{id:"nearby",text:"ใกล้ฉัน 5 จุด",icon:"pin"},{id:"battery",text:"วางแผนจากแบต",icon:"battery"},{id:"m6",text:"ก่อนขึ้นด่าน",icon:"route"}].map(item=><button key={item.id} id={`tab-${item.id}`} role="tab" aria-selected={tab===item.id||(tab==="stations"&&item.id==="m6")} aria-controls={`panel-${item.id}`} className={tab===item.id||(tab==="stations"&&item.id==="m6")?"active":""} onClick={()=>setTab(item.id as Tab)} onKeyDown={e=>{if(e.key!=="ArrowRight"&&e.key!=="ArrowLeft")return;e.preventDefault();const ids:Tab[]=["nearby","battery","m6"];const i=ids.indexOf(item.id as Tab);const next=ids[(i+(e.key==="ArrowRight"?1:2))%3];setTab(next);document.getElementById(`tab-${next}`)?.focus();}}><Icon name={item.icon} size={18}/>{item.text}</button>)}</div>
+          <div className="journey-tabs" role="tablist" aria-label="เลือกวิธีหาสถานีชาร์จ">{[{id:"nearby",text:"ใกล้ฉัน 5 จุด",icon:"pin"},{id:"route",text:"ตามเส้นทาง",icon:"route"},{id:"battery",text:"วางแผนจากแบต",icon:"battery"},{id:"m6",text:"ก่อนขึ้นด่าน",icon:"route"}].map(item=><button key={item.id} id={`tab-${item.id}`} role="tab" aria-selected={tab===item.id||(tab==="stations"&&item.id==="m6")} aria-controls={`panel-${item.id}`} tabIndex={tab===item.id||(tab==="stations"&&item.id==="m6")?0:-1} className={tab===item.id||(tab==="stations"&&item.id==="m6")?"active":""} onClick={()=>setTab(item.id as Tab)} onKeyDown={e=>{if(e.key!=="ArrowRight"&&e.key!=="ArrowLeft")return;e.preventDefault();const ids:Tab[]=["nearby","route","battery","m6"];const i=ids.indexOf(item.id as Tab);const next=ids[(i+(e.key==="ArrowRight"?1:ids.length-1))%ids.length];setTab(next);document.getElementById(`tab-${next}`)?.focus();}}><Icon name={item.icon} size={18}/>{item.text}</button>)}</div>
         </>}
         {tab==="nearby"&&<section role="tabpanel" id="panel-nearby" aria-labelledby="tab-nearby">
           {!position?<div className="location-welcome"><span className="welcome-icon"><Icon name="locate" size={30}/></span><h2>{locationBusy?"กำลังหาสถานีใกล้คุณ":"ใช้ตำแหน่งเพื่อหาจุดชาร์จใกล้สุด"}</h2><p>{locationBusy?"อนุญาตตำแหน่งในเบราว์เซอร์ แล้วจะแสดง 5 จุดให้ทันที":"หากไม่สะดวกเปิด GPS เลือกพื้นที่อ้างอิงได้ด้านล่าง"}</p><button className="button primary" onClick={locate} disabled={locationBusy}>{locationBusy?"กำลังรับตำแหน่ง…":"อนุญาต / ลองรับตำแหน่งอีกครั้ง"}</button><label>หรือเลือกพื้นที่อ้างอิง<select aria-label="เลือกพื้นที่อ้างอิงหน้าแรก" defaultValue="" onChange={e=>choosePosition(e.target.value)}><option value="" disabled>เลือกพื้นที่</option><option value="nongbua">เมืองหนองบัวลำภู</option><option value="kku">มหาวิทยาลัยขอนแก่น</option><option value="korat">โคราช</option><option value="pakchong">ปากช่อง</option></select></label></div>:<>
@@ -327,6 +331,22 @@ export default function TripApp() {
             <button className="next-plan-link" onClick={()=>setTab("battery")}><Icon name="battery"/><span><strong>อยากรู้ว่าต้องแวะที่ไหนต่อ?</strong><small>ใช้แบตล่าสุดจัดจุดแวะและจุดสำรองตลอดทริป</small></span><Icon name="arrow"/></button>
           </>}
           <div className="small-backup-row"><span><Icon name={online?"wifi":"download"} size={16}/>{online?"รายการอยู่ในเครื่อง · โหลดสถานะเท่าที่จำเป็น":"ออฟไลน์ · ใช้ข้อมูลที่เก็บไว้"}</span><button className="text-button" onClick={()=>void saveOffline()} disabled={offlineBusy||!online}>{offlineBusy?"กำลังเก็บ…":offlineSaved?"อัปเดตสำเนาออฟไลน์":"เก็บไว้ออฟไลน์"}</button></div>
+        </section>}
+        {tab==="route"&&<section role="tabpanel" id="panel-route" aria-labelledby="tab-route">
+          <div className="route-distance"><h2>ดูจุดชาร์จข้างหน้า ภายใน</h2><div role="group" aria-label="ระยะข้างหน้าตามเส้นทาง">{[100,150,200].map(km=><button key={km} aria-pressed={routeAhead===km} className={routeAhead===km?"active":""} onClick={()=>{setRouteAhead(km);setPageLimit(15);}}>{km} กม.</button>)}</div><p>นับจากตำแหน่งที่เลือก ไปทาง มข. → โคราช → ราชมังฯ</p></div>
+          {!position?<div className="empty-state"><Icon name="locate" size={32}/><h2>เลือกจุดเริ่มต้นเพื่อดูสถานีข้างหน้า</h2><p>ใช้ตำแหน่งฉัน หรือเลือกพื้นที่อ้างอิงในแท็บใกล้ฉัน ไม่ต้องกรอกแบตก็ดูได้</p><button className="button primary" onClick={locate} disabled={locationBusy}>{locationBusy?"กำลังรับตำแหน่ง…":"ใช้ตำแหน่งฉัน"}</button><button className="text-button" onClick={()=>setTab("nearby")}>เลือกพื้นที่อ้างอิงเอง</button></div>:routeOffTrack?<div className="empty-state"><h2>ตำแหน่งอยู่นอกแนวทริปที่เตรียมไว้</h2><p>ยังแสดงสถานีข้างหน้าของเส้นทางนี้ไม่ได้ ลองใช้จุดชาร์จใกล้ฉันก่อน</p><button className="button primary" onClick={()=>setTab("nearby")}>ดูจุดใกล้ฉัน</button></div>:<>
+            <p className="fine-print route-estimate"><Icon name="alert" size={16}/>ใช้แนวทริปโดยประมาณ เผื่อระยะถนน {Math.round(((settings.roadFactor??1.3)-1)*100)}% ยังไม่ใช่ระยะขับจริง ต้องตรวจฝั่งถนน ทางอ้อม และทางเข้าในแผนที่</p>
+            <div className="nearby-heading"><h2>{routeStops.length} จุด ภายในประมาณ {format(routeAhead)} กม.</h2><span>{positionLabel} · เรียงตามแนวทริป</span></div>
+            <div className="route-station-list">{routeStops.slice(0,pageLimit).map((stop,index)=>{
+              const arrival=batteryEstimate.current==null?null:batteryEstimate.current-stop.distanceKm*rate*(1+settings.margin/100);
+              return <div className="route-station" key={stop.station.id}><div className="route-stop-distance"><span>{index+1}. อีกประมาณ <strong>{format(stop.distanceKm,1)} กม.</strong></span>{arrival!=null?<span className={arrival<settings.reserve?"negative":""}>{arrival<0?"แบตประเมินไม่พอถึง":`ถึงเหลือ ~${format(arrival)}%${arrival<settings.reserve?" · ต่ำกว่าแบตเผื่อ":""}`}</span>:<button className="text-button" onClick={()=>setEditBattery(true)}>กรอกแบตเพื่อประเมิน</button>}</div>{stationRow(stop.station,true)}</div>;
+            })}</div>
+            {!routeStops.length&&<div className="empty-state"><Icon name="pin" size={32}/><h2>ไม่พบจุดชาร์จข้างหน้าในระยะนี้</h2><p>{routeAhead<200?"ลองเลือก 150 หรือ 200 กม. หรือดู 5 จุดใกล้ฉัน":"อาจใกล้ปลายทาง หรือข้อมูลแนวทริปยังไม่ครอบคลุม ลองดู 5 จุดใกล้ฉัน"}</p><button className="button light" onClick={()=>setTab("nearby")}>ดูจุดใกล้ฉัน</button></div>}
+            {routeStops.length>pageLimit&&<button className="button light full load-more" onClick={()=>setPageLimit(n=>n+15)}>แสดงเพิ่มอีก 15 แห่ง</button>}
+            {batteryOld&&<p className="plan-warning">แบตที่บันทึกเกิน 30 นาทีแล้ว อัปเดตจากหน้าปัดก่อนใช้ค่าประเมิน</p>}
+            <p className="fine-print">{online?"สถานะว่างเป็นข้อมูลขณะตรวจ ไม่รับประกันเมื่อไปถึง":"ออฟไลน์ · ใช้รายการที่เก็บไว้ สถานะสดยังตรวจไม่ได้"} · รายการนี้ยังไม่ได้คัดตามแบต ดูแผนแบตเพื่อจัดจุดแวะและจุดสำรอง</p>
+            <button className="next-plan-link" onClick={()=>setTab("battery")}><Icon name="battery"/><span><strong>จัดจุดแวะจากแบตที่เหลือ</strong><small>ดูจุดแนะนำและจุดสำรองก่อนเดินทางต่อ</small></span><Icon name="arrow"/></button>
+          </>}
         </section>}
         {tab==="battery"&&<section role="tabpanel" id="panel-battery" aria-labelledby="tab-battery">
           {battery==null?<div className="empty-state plan-empty"><Icon name="battery" size={34}/><h2>เริ่มจากแบตบนหน้าปัด</h2><p>กรอกครั้งเดียว แล้วดูจุดแวะต่อไปได้ ทุกครั้งที่ชาร์จเสร็จ แผนจะคำนวณใหม่ให้</p><button className="button primary" onClick={()=>setEditBattery(true)}>กรอกแบตตอนนี้</button></div>:!position?<div className="empty-state"><Icon name="locate" size={32}/><h2>มีแบตแล้ว ขอจุดเริ่มต้นอีกนิด</h2><p>ใช้ตำแหน่งปัจจุบัน หรือเลือกพื้นที่ในแท็บใกล้ฉัน เพื่อวางแผนข้างหน้า</p><button className="button primary" onClick={locate}>รับตำแหน่งฉัน</button><button className="text-button" onClick={()=>setTab("nearby")}>เลือกพื้นที่อ้างอิงเอง</button></div>:<>

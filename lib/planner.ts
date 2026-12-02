@@ -136,6 +136,16 @@ export type PlannedStop = {
   station: Station; backup: Station | null; distanceKm: number;
   arrivalPercent: number; backupArrivalPercent: number | null; chargeTo: number;
 };
+export function stationsAhead(stations: Station[], origin: Point, withinKm: number, roadFactor = 1.3) {
+  const start = routeProjection(origin);
+  if (start.crossTrack > 30 || !Number.isFinite(withinKm) || withinKm <= 0 || !Number.isFinite(roadFactor) || roadFactor < 1) return [];
+  return stations.map(station => {
+    const target = routeProjection(station);
+    return { station, progress: target.progress, crossTrack: target.crossTrack,
+      distanceKm: (target.progress - start.progress + start.crossTrack + target.crossTrack) * roadFactor };
+  }).filter(stop => stop.progress > start.progress + 0.5 && stop.crossTrack <= 15 && stop.distanceKm <= withinKm)
+    .sort((a, b) => a.progress - b.progress || a.distanceKm - b.distanceKm || a.station.id.localeCompare(b.station.id));
+}
 export function chargingItinerary(stations: Station[], origin: Point, battery: number, settings: Settings, rate = settings.consumption, unavailableIds: string[] = []) {
   const start=routeProjection(origin), roadFactor=settings.roadFactor??1.3;
   const adjusted=rate*(1+settings.margin/100), target=settings.chargeTarget??90;

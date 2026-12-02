@@ -1,5 +1,5 @@
-const CACHE = 'wae-charge-v1';
-const REQUIRED = ['/', '/data/stations.json', '/data/status-snapshot.json', '/data/tariffs.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
+const CACHE = 'wae-charge-v2';
+const REQUIRED = ['/logos/charge24.png', '/logos/altervim.png', '/logos/mg.png', '/logos/chargeplus.png', '/logos/eosvolt.png', '/logos/galvanic.png', '/logos/spark.png', '/logos/evolt.svg', '/logos/elexa.webp', '/logos/pttor.svg', '/logos/gac.png', '/logos/ea.png', '/logos/tocharge.png', '/logos/sharge.png', '/logos/pea.png', '/', '/data/stations.json', '/data/status-snapshot.json', '/data/tariffs.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil((async () => {
   for (const key of await caches.keys()) if (key.startsWith('wae-charge-') && key !== CACHE) await caches.delete(key);
@@ -26,7 +26,7 @@ self.addEventListener('message', event => {
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if(event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || event.request.headers.has('rsc')) return;
-  if(url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/data/') || url.pathname==='/icon.svg') {
+  if(url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/data/') || url.pathname.startsWith('/logos/') || url.pathname==='/icon.svg') {
     event.respondWith((async()=>{
       const cache=await caches.open(CACHE);const saved=await cache.match(event.request);
       if(saved)return saved;
