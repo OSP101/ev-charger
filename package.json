@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "prepare:data": "node scripts/prepare-data.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "prebuild": "npm run prepare:data",
     "dev": "next dev",
     "build": "next build",
     "start": "next start"
